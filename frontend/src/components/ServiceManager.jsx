@@ -8,6 +8,7 @@ const ServiceManager = ({ server, websocketService }) => {
   const [filterType, setFilterType] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [actionInProgress, setActionInProgress] = useState(false);
   const logsEndRef = useRef(null);
 
   // Load services for the selected server
@@ -19,9 +20,12 @@ const ServiceManager = ({ server, websocketService }) => {
 
   // Auto-refresh services
   useEffect(() => {
-    if (autoRefresh && server) {
+    if (autoRefresh && server && !document.hidden) {
       const interval = setInterval(() => {
-        loadServices();
+        // Only refresh if page is visible to prevent unnecessary processing
+        if (!document.hidden) {
+          loadServices();
+        }
       }, 5000);
 
       return () => clearInterval(interval);
@@ -29,8 +33,17 @@ const ServiceManager = ({ server, websocketService }) => {
   }, [autoRefresh, server]);
 
   const loadServices = async () => {
-    if (!server) return;
+    if (!server) {
+      console.log('[loadServices] No server selected');
+      return;
+    }
 
+    if (!websocketService.globalSocket) {
+      console.error('[loadServices] WebSocket not connected');
+      return;
+    }
+
+    console.log('[loadServices] Requesting services for server:', server.id);
     // Emit request to backend to get services list
     websocketService.globalSocket.emit('services:list', { serverId: server.id });
   };
@@ -41,35 +54,59 @@ const ServiceManager = ({ server, websocketService }) => {
 
     const handleServicesList = ({ serverId, services: servicesList }) => {
       if (serverId === server?.id) {
+        console.log('Received services list:', servicesList?.length, 'services');
         setServices(servicesList || []);
       }
     };
 
     const handleServiceLogs = ({ serverId, serviceName, logs: serviceLogs }) => {
       if (serverId === server?.id && serviceName === selectedService?.name) {
+        console.log('Received logs for', serviceName, ':', serviceLogs?.length, 'lines');
         setLogs(serviceLogs || []);
       }
     };
 
+    const handleServiceActionResult = ({ serverId, serviceName, action, success, message }) => {
+      if (serverId === server?.id) {
+        console.log(`Service action ${action} on ${serviceName}:`, success ? 'success' : 'failed', message);
+        setActionInProgress(false);
+        if (!success) {
+          alert(`Failed to ${action} ${serviceName}: ${message}`);
+        } else {
+          console.log(`Successfully ${action}ed ${serviceName}`);
+        }
+      }
+    };
+
+    const handleServicesError = ({ message }) => {
+      console.error('Services error:', message);
+      alert('Error: ' + message);
+    };
+
     websocketService.globalSocket.on('services:list', handleServicesList);
     websocketService.globalSocket.on('services:logs', handleServiceLogs);
+    websocketService.globalSocket.on('services:action:result', handleServiceActionResult);
+    websocketService.globalSocket.on('services:error', handleServicesError);
 
     return () => {
       websocketService.globalSocket.off('services:list', handleServicesList);
       websocketService.globalSocket.off('services:logs', handleServiceLogs);
+      websocketService.globalSocket.off('services:action:result', handleServiceActionResult);
+      websocketService.globalSocket.off('services:error', handleServicesError);
     };
   }, [websocketService.globalSocket, server, selectedService]);
 
   // Load logs for selected service
   useEffect(() => {
-    if (selectedService && server) {
+    if (selectedService && server && websocketService.globalSocket) {
+      console.log('Requesting logs for service:', selectedService.name);
       websocketService.globalSocket.emit('services:logs', {
         serverId: server.id,
         serviceName: selectedService.name,
         serviceType: selectedService.type
       });
     }
-  }, [selectedService, server]);
+  }, [selectedService, server, websocketService.globalSocket]);
 
   const filteredServices = services.filter(s => {
     let matchesType = false;
@@ -93,6 +130,21 @@ const ServiceManager = ({ server, websocketService }) => {
   };
 
   const handleServiceAction = (service, action) => {
+    console.log(`Performing ${action} on service:`, service.name);
+
+    if (!websocketService.globalSocket) {
+      console.error('WebSocket not connected');
+      alert('Not connected to server');
+      return;
+    }
+
+    if (actionInProgress) {
+      console.log('Action already in progress, ignoring');
+      return;
+    }
+
+    setActionInProgress(true);
+
     websocketService.globalSocket.emit('services:action', {
       serverId: server.id,
       serviceName: service.name,
@@ -100,8 +152,19 @@ const ServiceManager = ({ server, websocketService }) => {
       action
     });
 
-    // Reload services after action
-    setTimeout(() => loadServices(), 1000);
+    // Reload services after action with timeout fallback
+    setTimeout(() => {
+      setActionInProgress(false); // Fallback in case no response
+      loadServices();
+      // Also reload logs if this is the selected service
+      if (selectedService?.name === service.name) {
+        websocketService.globalSocket.emit('services:logs', {
+          serverId: server.id,
+          serviceName: service.name,
+          serviceType: service.type
+        });
+      }
+    }, 2000);
   };
 
   if (!server) {
@@ -268,32 +331,37 @@ const ServiceManager = ({ server, websocketService }) => {
                 <div className="flex gap-2">
                   <button
                     onClick={() => handleServiceAction(selectedService, 'start')}
-                    className="p-2 bg-green-600 hover:bg-green-700 rounded"
+                    disabled={actionInProgress}
+                    className={`p-2 bg-green-600 hover:bg-green-700 rounded transition-opacity ${actionInProgress ? 'opacity-50 cursor-not-allowed' : ''}`}
                     title="Start"
                   >
                     <PlayCircle className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => handleServiceAction(selectedService, 'stop')}
-                    className="p-2 bg-red-600 hover:bg-red-700 rounded"
+                    disabled={actionInProgress}
+                    className={`p-2 bg-red-600 hover:bg-red-700 rounded transition-opacity ${actionInProgress ? 'opacity-50 cursor-not-allowed' : ''}`}
                     title="Stop"
                   >
                     <StopCircle className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => handleServiceAction(selectedService, 'restart')}
-                    className="p-2 bg-blue-600 hover:bg-blue-700 rounded"
+                    disabled={actionInProgress}
+                    className={`p-2 bg-blue-600 hover:bg-blue-700 rounded transition-opacity ${actionInProgress ? 'opacity-50 cursor-not-allowed' : ''}`}
                     title="Restart"
                   >
-                    <RotateCw className="w-4 h-4" />
+                    <RotateCw className={`w-4 h-4 ${actionInProgress ? 'animate-spin' : ''}`} />
                   </button>
                   <button
                     onClick={() => {
-                      websocketService.globalSocket.emit('services:logs', {
-                        serverId: server.id,
-                        serviceName: selectedService.name,
-                        serviceType: selectedService.type
-                      });
+                      if (websocketService.globalSocket) {
+                        websocketService.globalSocket.emit('services:logs', {
+                          serverId: server.id,
+                          serviceName: selectedService.name,
+                          serviceType: selectedService.type
+                        });
+                      }
                     }}
                     className="p-2 bg-gray-700 hover:bg-gray-600 rounded"
                     title="Refresh Logs"

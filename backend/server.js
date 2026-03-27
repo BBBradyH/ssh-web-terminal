@@ -12,10 +12,17 @@ const server = http.createServer(app);
 
 app.set('trust proxy', 1);
 
+// Allowed origins for CORS
+const allowedOrigins = [
+  process.env.FRONTEND_URL || 'http://localhost:3000',
+  'https://admin.skysuite.org',
+  'http://localhost:3011' // For local admin panel development
+];
+
 // Initialize Socket.IO with CORS
 const io = new Server(server, {
   cors: {
-    origin: process.env.FRONTEND_URL || 'http://localhost:3000',
+    origin: allowedOrigins,
     methods: ['GET', 'POST'],
     credentials: true
   },
@@ -31,7 +38,7 @@ const io = new Server(server, {
 // Middleware
 app.use(helmet()); // Security headers
 app.use(cors({
-  origin: process.env.FRONTEND_URL || 'http://localhost:3000',
+  origin: allowedOrigins,
   credentials: true
 }));
 app.use(express.json()); // Parse JSON bodies
@@ -66,6 +73,9 @@ app.use('/api/auth', require('./routes/auth'));
 
 // Server routes
 app.use('/api/servers', require('./routes/servers'));
+
+// Admin routes
+app.use('/api/admin/skyterm', require('./routes/admin'));
 
 // WebSocket connection handling
 require('./websocket/terminalSocket')(io);

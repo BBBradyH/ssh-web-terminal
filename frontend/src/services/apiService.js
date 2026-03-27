@@ -1,13 +1,15 @@
-const API_BASE_URL = 'http://localhost:7842/api';
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://skyterm.skysuite.org/api';
 
+// API Service - Token stored in memory only (no localStorage)
+// Authentication is managed entirely by SkyAuth
 class ApiService {
   constructor() {
-	this.token = localStorage.getItem('token') || null;
+	this.token = null; // Token only stored in memory
   }
 
   setToken(token) {
 	this.token = token;
-	localStorage.setItem('token', token);
+	// No localStorage - SkyAuth is the only source of authentication
   }
 
   getToken() {
@@ -16,7 +18,7 @@ class ApiService {
 
   clearToken() {
 	this.token = null;
-	localStorage.removeItem('token');
+	// No localStorage to clear
   }
 
   async request(endpoint, options = {}) {

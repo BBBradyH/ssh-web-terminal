@@ -1,11 +1,12 @@
 const sshManager = require('../services/sshManager');
-const { verifyToken } = require('../middleware/auth');
+const { authenticateSocket } = require('../middleware/skyauth');
 const metricsCollector = require('../utils/metricsCollector');
-const db = require('../utils/db');
+const { serverStore } = require('../utils/database');
 
 /**
  * Terminal WebSocket Handler
  * Manages real-time terminal sessions via WebSocket
+ * Updated to use SkyAuth and PostgreSQL
  */
 module.exports = (io) => {
   // Store active terminal sessions
@@ -13,39 +14,53 @@ module.exports = (io) => {
 
   // Store active monitoring sessions
   const monitoringSessions = new Map(); // socketId -> Set of serverIds being monitored
-  
-  io.on('connection', (socket) => {
-	
+
+  io.on('connection', async (socket) => {
+
 	let isAuthenticated = false;
 	let userId = null;
-	
+	let user = null;
+
 	/**
-	 * Authenticate the WebSocket connection
+	 * Authenticate the WebSocket connection using SkyAuth
 	 */
-	socket.on('auth', (data) => {
-	  const { token } = data;
-	  
-	  if (!token) {
-		socket.emit('auth:error', { message: 'No token provided' });
-		return;
+	socket.on('auth', async (data) => {
+	  try {
+		const { token } = data;
+
+		if (!token) {
+		  socket.emit('auth:error', { message: 'No token provided' });
+		  return;
+		}
+
+		// Create a mock socket object for authenticateSocket
+		const mockSocket = {
+		  handshake: {
+			auth: { token }
+		  }
+		};
+
+		// Verify with SkyAuth
+		user = await authenticateSocket(mockSocket);
+
+		if (!user || !user.id) {
+		  socket.emit('auth:error', { message: 'Invalid token' });
+		  return;
+		}
+
+		isAuthenticated = true;
+		userId = user.id;
+
+		socket.emit('auth:success', {
+		  message: 'Authentication successful',
+		  user: { id: user.id, username: user.username, email: user.email }
+		});
+	  } catch (error) {
+		console.error('[Terminal] Authentication error:', error.message);
+		socket.emit('auth:error', { message: error.message });
 	  }
-	  
-	  const decoded = verifyToken(token);
-	  
-	  if (!decoded) {
-		socket.emit('auth:error', { message: 'Invalid token' });
-		return;
-	  }
-	  
-	  isAuthenticated = true;
-	  userId = decoded.id;
-	  
-	  socket.emit('auth:success', { 
-		message: 'Authentication successful',
-		user: { id: decoded.id, username: decoded.username }
-	  });
 	});
-	
+
 	/**
 	 * Connect to a server and start terminal session
 	 */
@@ -55,18 +70,18 @@ module.exports = (io) => {
 		  socket.emit('terminal:error', { terminalId: data.terminalId, message: 'Not authenticated' });
 		  return;
 		}
-		
+
 		const { terminalId, serverId, config } = data;
-		
+
 		if (!terminalId || !config || !config.host || !config.username) {
 		  socket.emit('terminal:error', { terminalId, message: 'Invalid server configuration or missing terminalId' });
 		  return;
 		}
-		
+
 		// Create unique connection ID for sshManager
 		const connectionId = `${userId}-${terminalId}`;
-		
-		
+
+
 		// Connect to SSH server
 		await sshManager.connect(connectionId, config);
 
@@ -92,7 +107,7 @@ module.exports = (io) => {
 		  },
 		  terminalOptions
 		);
-		
+
 		// Store session keyed by terminalId
 		sessions.set(terminalId, {
 		  connectionId,
@@ -106,42 +121,42 @@ module.exports = (io) => {
 		  },
 		  socketId: socket.id
 		});
-		
+
 		socket.emit('terminal:ready', {
 		  terminalId,
 		  connectionId,
 		  message: `Connected to ${config.username}@${config.host}`
 		});
-		
+
 	  } catch (error) {
 		console.error(`[Terminal] Connection error for terminal ${data.terminalId}:`, error.message);
-		socket.emit('terminal:error', { 
+		socket.emit('terminal:error', {
 		  terminalId: data.terminalId,
-		  message: `Connection failed: ${error.message}` 
+		  message: `Connection failed: ${error.message}`
 		});
 	  }
 	});
-	
+
 	/**
 	 * Send input to terminal
 	 */
 	    socket.on('terminal:input', (data) => {
 	      const { terminalId, data: inputData } = data;
 	      const session = sessions.get(terminalId);
-	      
+
 	      if (!session || !session.stream) {
 	        console.error(`[Terminal] No active terminal session found for terminalId: ${terminalId}`);
 	        socket.emit('terminal:error', { terminalId, message: 'No active terminal session' });
 	        return;
 	      }
-	      
+
 	      try {
 	        session.stream.write(inputData);
 	      } catch (error) {
 	        console.error(`[Terminal] Write error for terminal ${terminalId}:`, error);
 	        socket.emit('terminal:error', { terminalId, message: error.message || 'Unknown write error' });
 	      }
-	    });	  
+	    });
 	  /**
 	   * Resize terminal window
 	   */
@@ -172,7 +187,7 @@ module.exports = (io) => {
 	      }
 	    }
 	  });
-	  
+
 	  /**
 	   * Execute a single command (non-interactive)
 	   */
@@ -182,52 +197,52 @@ module.exports = (io) => {
 	        socket.emit('command:error', { message: 'Not authenticated' });
 	        return;
 	      }
-	      
+
 	      const { serverId, config, command } = data;
-	      
+
 	      if (!command) {
 	        socket.emit('command:error', { message: 'No command provided' });
 	        return;
 	      }
-	      
+
 	      // Create temporary connection ID for command execution
 	      const connectionId = `cmd-${userId}-${serverId}-${Date.now()}`;
-	      
+
 	      // Connect if not already connected
 	      if (!sshManager.isConnected(connectionId)) {
 	        await sshManager.connect(connectionId, config);
 	      }
-	      
+
 	      // Execute command
 	      const result = await sshManager.executeCommand(connectionId, command);
-	      
+
 	      socket.emit('command:result', {
 	        command,
 	        ...result
 	      });
-	      
+
 	      // Clean up temporary connection
 	      setTimeout(() => {
 	        sshManager.disconnect(connectionId);
 	      }, 1000);
-	      
+
 	    } catch (error) {
 	      console.error(`[Terminal] Command execution error:`, error.message);
-	      socket.emit('command:error', { 
-	        message: error.message 
+	      socket.emit('command:error', {
+	        message: error.message
 	      });
 	    }
 	  });
-	  
+
 	  /**
 	   * Disconnect terminal session
 	   */
 	  socket.on('terminal:disconnect', (data) => {
 	    const { terminalId } = data;
 	    const session = sessions.get(terminalId);
-	    
+
 	    if (session) {
-	      
+
 	      try {
 	        if (session.stream) {
 	          session.stream.end();
@@ -236,19 +251,19 @@ module.exports = (io) => {
 	      } catch (error) {
 	        console.error(`[Terminal] Disconnect error for terminal ${terminalId}:`, error.message);
 	      }
-	      
+
 	      sessions.delete(terminalId);
 	      socket.emit('terminal:closed', { terminalId });
 	    }
 	  });
-	  
+
 	  /**
 	   * Get connection status
 	   */
 	  socket.on('terminal:status', (data) => {
 	    const { terminalId } = data;
 	    const session = sessions.get(terminalId);
-	    
+
 	    if (session) {
 	      const metadata = sshManager.getMetadata(session.connectionId);
 	      socket.emit('terminal:status', {
@@ -282,23 +297,23 @@ module.exports = (io) => {
 	        return;
 	      }
 
-	      // Get server details from database
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('monitoring:error', { message: 'Server not found' });
+	        socket.emit('monitoring:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
 
-	      // Server config (passwords are stored directly, no decryption needed)
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
+
+	      // Server config
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -391,22 +406,22 @@ module.exports = (io) => {
 	        return;
 	      }
 
-	      // Get server details from database
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('services:error', { message: 'Server not found' });
+	        socket.emit('services:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -537,22 +552,22 @@ module.exports = (io) => {
 	        return;
 	      }
 
-	      // Get server details from database
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('services:error', { message: 'Server not found' });
+	        socket.emit('services:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -637,22 +652,22 @@ module.exports = (io) => {
 	        return;
 	      }
 
-	      // Get server details from database
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('services:error', { message: 'Server not found' });
+	        socket.emit('services:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -706,22 +721,22 @@ module.exports = (io) => {
 	        return;
 	      }
 
-	      // Get server details
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('files:error', { message: 'Server not found' });
+	        socket.emit('files:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -785,21 +800,22 @@ module.exports = (io) => {
 
 	      const { serverId, path } = data;
 
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('files:error', { message: 'Server not found' });
+	        socket.emit('files:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -852,21 +868,22 @@ module.exports = (io) => {
 
 	      const { serverId, path, filename, content } = data;
 
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('files:error', { message: 'Server not found' });
+	        socket.emit('files:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -915,21 +932,22 @@ module.exports = (io) => {
 
 	      const { serverId, path } = data;
 
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('files:error', { message: 'Server not found' });
+	        socket.emit('files:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -976,21 +994,22 @@ module.exports = (io) => {
 
 	      const { serverId, path } = data;
 
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('files:error', { message: 'Server not found' });
+	        socket.emit('files:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -1041,21 +1060,22 @@ module.exports = (io) => {
 
 	      const { serverId, path, content } = data;
 
-	      await db.read();
-	      const server = db.data.servers.find(s => s.id === serverId && s.userId === userId);
+	      // Get server details from PostgreSQL
+	      const server = await serverStore.getServerById(serverId, userId);
 
 	      if (!server) {
-	        socket.emit('files:error', { message: 'Server not found' });
+	        socket.emit('files:error', { message: 'Server not found or access denied' });
 	        return;
 	      }
+
+	      // Get decrypted credentials
+	      const credentials = await serverStore.getServerCredentials(serverId, userId);
 
 	      const serverConfig = {
 	        host: server.host,
 	        port: server.port,
 	        username: server.username,
-	        password: server.password,
-	        privateKey: server.privateKey,
-	        passphrase: server.passphrase
+	        password: credentials
 	      };
 
 
@@ -1142,7 +1162,7 @@ module.exports = (io) => {
 	  console.error(`[Terminal] Socket error for ${socket.id}:`, error);
 	});
   });
-  
+
   // Cleanup on server shutdown
   process.on('SIGTERM', () => {
 	sshManager.disconnectAll();

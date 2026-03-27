@@ -14,7 +14,8 @@ class WebSocketService {
 	}
 
 	// Connect to backend WebSocket server
-	this.socket = io('http://localhost:7842', {
+	const WS_URL = import.meta.env.VITE_WS_URL || 'https://skyterm.skysuite.org';
+	this.socket = io(WS_URL, {
 	  transports: ['websocket'],
 	  reconnection: true,
 	  reconnectionDelay: 1000,

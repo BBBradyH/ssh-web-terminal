@@ -7,14 +7,8 @@ import '@xterm/xterm/css/xterm.css';
 const TerminalView = React.memo(({ terminalId, isActive, websocketService, terminalInstancesRef, terminalBuffersRef }) => {
   const terminalContainerRef = useRef(null);
 
-  useEffect(() => {
-    if (isActive) {
-      const { fitAddon } = terminalInstancesRef.current.get(terminalId) || {};
-      if (fitAddon) {
-        setTimeout(() => fitAddon.fit(), 10);
-      }
-    }
-  }, [isActive]);
+  // Removed duplicate fit effect that was causing scroll issues
+  // The main useEffect below handles fitting when the terminal becomes active
 
   useEffect(() => {
     if (!terminalContainerRef.current) return;
@@ -84,14 +78,22 @@ const TerminalView = React.memo(({ terminalId, isActive, websocketService, termi
     // Focus when becoming active
     if (isActive && xterm) {
       xterm.focus();
-      if (!isInitializing) {
-        fitAddon.fit();
-      }
+      // Only fit on initialization, not every time tab becomes active
+      // This prevents unwanted scrolling when switching tabs
     }
 
     const handleResize = () => {
-      if (isActive && fitAddon) {
+      if (isActive && fitAddon && xterm) {
+        // Save whether we're at the bottom before resizing
+        const buffer = xterm.buffer.active;
+        const isAtBottom = buffer.viewportY === buffer.baseY + xterm.rows - buffer.length;
+
         fitAddon.fit();
+
+        // Only auto-scroll to bottom if we were already at the bottom
+        if (isAtBottom) {
+          xterm.scrollToBottom();
+        }
       }
     };
 
@@ -113,6 +115,11 @@ const TerminalView = React.memo(({ terminalId, isActive, websocketService, termi
       }}
     ></div>
   );
+}, (prevProps, nextProps) => {
+  // Only re-render if terminalId or isActive changes
+  // Ignore changes to websocketService, terminalInstancesRef, terminalBuffersRef
+  return prevProps.terminalId === nextProps.terminalId &&
+         prevProps.isActive === nextProps.isActive;
 });
 
 export default TerminalView;

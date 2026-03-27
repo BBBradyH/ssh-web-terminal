@@ -14,18 +14,19 @@ import FileExplorerSidebar from './FileExplorerSidebar';
 import TextEditor from './TextEditor';
 
 // API Configuration
-const API_BASE_URL = 'https://ssh.bh-server.cloud/api';
-const WS_URL = 'https://ssh.bh-server.cloud';
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://skyterm.skysuite.org/api';
+const WS_URL = import.meta.env.VITE_WS_URL || 'https://skyterm.skysuite.org';
+const SKYAUTH_URL = import.meta.env.VITE_SKYAUTH_URL || 'https://auth.skysuite.org';
 
-// API Service
+// API Service (Token stored in memory only - no localStorage)
 class ApiService {
   constructor() {
-	this.token = localStorage.getItem('token') || null;
+	this.token = null; // Token only stored in memory
   }
 
   setToken(token) {
 	this.token = token;
-	localStorage.setItem('token', token);
+	// No localStorage - token only exists in current session
   }
 
   getToken() {
@@ -34,7 +35,7 @@ class ApiService {
 
   clearToken() {
 	this.token = null;
-	localStorage.removeItem('token');
+	// No localStorage to clear
   }
 
   async request(endpoint, options = {}) {
@@ -151,11 +152,6 @@ class WebSocketService {
         this.globalSocket.disconnect();
         this.globalSocket = null;
       }
-
-        transports: ['polling', 'websocket'],
-        path: '/socket.io/',
-        withCredentials: true
-      });
 
       this.globalSocket = io(WS_URL, {
         transports: ['polling', 'websocket'],
@@ -399,74 +395,119 @@ function generateMetricHistory() {
   return history;
 }
 
-// Login Component
-const Login = ({ onLoginSuccess }) => {
+// SkyAuth SSO Login Component
+// No local authentication - all auth handled by SkyAuth
+const Login = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const handleLogin = async (e) => {
-	e.preventDefault();
-	setError('');
-	setLoading(true);
+    e.preventDefault();
+    setError('');
+    setLoading(true);
 
-	try {
-	  const response = await apiService.login(username, password);
-	  onLoginSuccess(response.user, response.token);
-	} catch (err) {
-	  setError(err.message || 'Login failed');
-	} finally {
-	  setLoading(false);
-	}
+    try {
+      // POST to SkyAuth login endpoint
+      const response = await fetch(`${SKYAUTH_URL}/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ username, password }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || data.message || 'Login failed');
+      }
+
+      if (data.accessToken) {
+        // Reload page with token in URL
+        window.location.href = `${window.location.origin}/?token=${encodeURIComponent(data.accessToken)}`;
+      } else {
+        throw new Error('No token received from authentication server');
+      }
+    } catch (err) {
+      console.error('Login error:', err);
+      setError(err.message || 'Failed to login. Please try again.');
+      setLoading(false);
+    }
   };
 
   return (
-	<div className="flex items-center justify-center min-h-screen bg-gray-900">
-	  <div className="bg-gray-800 p-8 rounded-lg shadow-lg w-96">
-		<h1 className="text-2xl font-bold text-white mb-2">SSH Terminal Manager</h1>
-		<p className="text-gray-400 text-sm mb-6">Connect and manage your servers</p>
-		
-		<form onSubmit={handleLogin}>
-		  <div className="mb-4">
-			<label className="block text-gray-300 mb-2 text-sm">Username</label>
-			<input
-			  type="text"
-			  value={username}
-			  onChange={(e) => setUsername(e.target.value)}
-			  className="w-full px-4 py-2 bg-gray-700 text-white rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
-			  required
-			/>
-		  </div>
-		  
-		  <div className="mb-6">
-			<label className="block text-gray-300 mb-2 text-sm">Password</label>
-			<input
-			  type="password"
-			  value={password}
-			  onChange={(e) => setPassword(e.target.value)}
-			  className="w-full px-4 py-2 bg-gray-700 text-white rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
-			  required
-			/>
-		  </div>
-		  
-		  {error && (
-			<div className="mb-4 p-3 bg-red-900 bg-opacity-50 text-red-200 rounded text-sm">
-			  {error}
-			</div>
-		  )}
-		  
-		  <button
-			type="submit"
-			disabled={loading}
-			className="w-full py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 text-white rounded font-medium transition-colors"
-		  >
-			{loading ? 'Logging in...' : 'Login'}
-		  </button>
-		  
-		</form>
-	  </div>
-	</div>
+    <div className="flex items-center justify-center min-h-screen bg-gray-900">
+      <div className="bg-gray-800 p-8 rounded-lg shadow-lg w-96">
+        <div className="mb-6 text-center">
+          <Terminal className="w-16 h-16 mx-auto text-blue-500 mb-4" />
+          <h1 className="text-2xl font-bold text-white mb-2">Welcome to SkyTerm</h1>
+          <p className="text-gray-400 text-sm">Sign in with your SkyAuth account</p>
+        </div>
+
+        <form onSubmit={handleLogin} className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-300 mb-2">
+              Username or Email
+            </label>
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className="w-full px-4 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              placeholder="Enter your username"
+              required
+              disabled={loading}
+              autoComplete="username"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-300 mb-2">
+              Password
+            </label>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full px-4 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              placeholder="Enter your password"
+              required
+              disabled={loading}
+              autoComplete="current-password"
+            />
+          </div>
+
+          {error && (
+            <div className="bg-red-900/50 border border-red-700 text-red-200 px-4 py-3 rounded-lg text-sm">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-blue-800 disabled:cursor-not-allowed text-white font-medium py-2 px-4 rounded-lg transition-colors flex items-center justify-center gap-2"
+          >
+            {loading ? (
+              <>
+                <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>
+                <span>Signing in...</span>
+              </>
+            ) : (
+              <span>Sign In</span>
+            )}
+          </button>
+        </form>
+
+        <div className="mt-6 text-center">
+          <p className="text-gray-500 text-xs">
+            Powered by SkySuite Authentication
+          </p>
+        </div>
+      </div>
+    </div>
   );
 };
 
@@ -492,6 +533,20 @@ const SSHTerminalManager = () => {
   const [editingServer, setEditingServer] = useState(null);
   const [viewMode, setViewMode] = useState('terminal'); // 'terminal' or 'monitoring'
   const [selectedMonitorServer, setSelectedMonitorServer] = useState(null);
+  const [isPageVisible, setIsPageVisible] = useState(true);
+
+  // Handle page visibility to prevent unnecessary processing when tab is not visible
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      setIsPageVisible(!document.hidden);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   const loadServers = async () => {
 	try {
@@ -517,15 +572,21 @@ const SSHTerminalManager = () => {
 
   useEffect(() => {
     const checkAuth = async () => {
-      const token = apiService.getToken();
-      if (token) {
-        try {
-          // Set token first
-          apiService.setToken(token);
+      // Check for token in URL parameters (OAuth callback from SkyAuth)
+      const urlParams = new URLSearchParams(window.location.search);
+      const urlToken = urlParams.get('token');
 
+      if (urlToken) {
+        // Clear the token from URL
+        window.history.replaceState({}, document.title, window.location.pathname);
+
+        // Store the token in memory only
+        apiService.setToken(urlToken);
+
+        try {
           // Connect and authenticate WebSocket
-          await websocketService.connect(token);
-          const userData = await websocketService.authenticate(token);
+          await websocketService.connect(urlToken);
+          const userData = await websocketService.authenticate(urlToken);
 
           setUser(userData);
           setIsAuthenticated(true);
@@ -533,12 +594,14 @@ const SSHTerminalManager = () => {
           // Load servers
           await loadServers();
         } catch (error) {
-          console.error('Authentication check failed:', error);
+          console.error('OAuth authentication failed:', error);
           apiService.clearToken();
           setIsAuthenticated(false);
           setUser(null);
         }
       } else {
+        // No token in URL and no localStorage - redirect to SkyAuth login
+        // Token only exists in memory for current session
         setIsAuthenticated(false);
       }
       setLoading(false);
@@ -559,31 +622,17 @@ const SSHTerminalManager = () => {
     };
   }, []);
 
-  const handleLoginSuccess = async (userData, token) => {
-	setUser(userData);
-	setIsAuthenticated(true);
-
-	try {
-	  await websocketService.connect(token);
-
-	  await websocketService.authenticate(token);
-
-	  await loadServers();
-
-	} catch (error) {
-	  console.error('WebSocket connection or authentication failed:', error);
-	  alert('Connection failed: ' + error.message);
-	  handleLogout();
-	}
-  };
-
   const handleLogout = () => {
-	apiService.logout();
-	websocketService.disconnect();
-	setIsAuthenticated(false);
-	setUser(null);
-	setServers([]);
-	setTerminals([]);
+    // Clear local state
+    apiService.logout();
+    websocketService.disconnect();
+    setIsAuthenticated(false);
+    setUser(null);
+    setServers([]);
+    setTerminals([]);
+
+    // Redirect to login page (clears token from memory)
+    window.location.href = `${window.location.origin}/`;
   };
 
   const handleEditClick = (server) => {
@@ -935,52 +984,83 @@ const SSHTerminalManager = () => {
     return '#10b981'; // green
   };
 
-  // Monitor all servers when authenticated
-  useEffect(() => {
-    if (isAuthenticated && servers.length > 0) {
+  // Ref to track which servers are currently being monitored
+  const monitoredServersRef = useRef(new Set());
 
-      // Start monitoring for each server
-      servers.forEach(server => {
+  // Monitor servers when they're added
+  useEffect(() => {
+    if (!isAuthenticated) {
+      // Clear monitored servers when not authenticated
+      monitoredServersRef.current.clear();
+      return;
+    }
+
+    // Start monitoring for new servers only
+    servers.forEach(server => {
+      if (!monitoredServersRef.current.has(server.id)) {
+        monitoredServersRef.current.add(server.id);
+
         websocketService.startMonitoring(server.id, (error, metrics) => {
           if (error) {
             console.error(`Monitoring error for server ${server.id}:`, error);
-          } else {
+            return; // Don't update state on error
+          }
+
+          // Only update if metrics are valid
+          if (metrics && typeof metrics === 'object') {
             // Update server metrics and history
-            setServers(prevServers => prevServers.map(s => {
-              if (s.id === server.id) {
-                // Add new metrics to history (keep last 21 points)
-                const newHistory = [...(s.history || [])];
-                newHistory.push({
-                  time: new Date().toLocaleTimeString(),
-                  cpu: metrics.cpu,
-                  memory: metrics.memory,
-                  network: metrics.network
-                });
+            setServers(prevServers => {
+              // Check if server still exists before updating
+              const serverExists = prevServers.some(s => s.id === server.id);
+              if (!serverExists) return prevServers;
 
-                if (newHistory.length > 21) {
-                  newHistory.shift(); // Remove oldest
+              return prevServers.map(s => {
+                if (s.id === server.id) {
+                  // Add new metrics to history (keep last 21 points)
+                  const newHistory = [...(s.history || [])];
+                  newHistory.push({
+                    time: new Date().toLocaleTimeString(),
+                    cpu: metrics.cpu || 0,
+                    memory: metrics.memory || 0,
+                    network: metrics.network || 0
+                  });
+
+                  if (newHistory.length > 21) {
+                    newHistory.shift(); // Remove oldest
+                  }
+
+                  return {
+                    ...s,
+                    metrics: {
+                      cpu: metrics.cpu || 0,
+                      memory: metrics.memory || 0,
+                      disk: metrics.disk || 0,
+                      network: metrics.network || 0,
+                      uptime: metrics.uptime || '0h',
+                      processes: metrics.processes || 0
+                    },
+                    history: newHistory
+                  };
                 }
-
-                return {
-                  ...s,
-                  metrics,
-                  history: newHistory
-                };
-              }
-              return s;
-            }));
+                return s;
+              });
+            });
           }
         });
-      });
+      }
+    });
 
-      // Cleanup function
-      return () => {
-        servers.forEach(server => {
-          websocketService.stopMonitoring(server.id);
-        });
-      };
-    }
-  }, [isAuthenticated, servers.length]);
+    // Cleanup function - stop monitoring servers that were removed
+    return () => {
+      const currentServerIds = new Set(servers.map(s => s.id));
+      monitoredServersRef.current.forEach(serverId => {
+        if (!currentServerIds.has(serverId)) {
+          websocketService.stopMonitoring(serverId);
+          monitoredServersRef.current.delete(serverId);
+        }
+      });
+    };
+  }, [isAuthenticated, servers.map(s => s.id).join(',')]); // Only re-run when server IDs change
 
   if (loading) {
 	return (
@@ -991,7 +1071,7 @@ const SSHTerminalManager = () => {
   }
 
   if (!isAuthenticated) {
-	return <Login onLoginSuccess={handleLoginSuccess} />;
+    return <Login />;
   }
 
   return (

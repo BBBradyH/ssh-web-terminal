@@ -75,20 +75,96 @@ class MetricsCollector {
 
       conn.on('ready', async () => {
         try {
-          // CPU Usage (using top)
-          const cpuCommand = "top -bn1 | grep 'Cpu(s)' | awk '{print $2}' | sed 's/%us,//'";
-          const cpuOutput = await this.executeCommand(conn, cpuCommand);
-          metrics.cpu = parseFloat(cpuOutput) || 0;
+          // CPU Usage - try multiple methods for compatibility with different systems
+          let cpuValue = 0;
+
+          try {
+            let cpuDetected = false;
+
+            // Method 1: Try QNAP/BusyBox format (CPU: x% usr y% sys z% idle)
+            const cpuCommand1 = "top -bn1 | grep -E '^CPU:' | awk '{for(i=1;i<=NF;i++) if($i==\"idle\") print $(i-1)}' | tr -d '%'";
+            const cpuOutput1 = await this.executeCommand(conn, cpuCommand1);
+            const idlePercent1 = parseFloat(cpuOutput1);
+            if (!isNaN(idlePercent1) && idlePercent1 >= 0 && idlePercent1 <= 100) {
+              cpuValue = 100 - idlePercent1;
+              cpuDetected = true;
+            }
+
+            // If that didn't work, try standard Linux format
+            if (!cpuDetected) {
+              const cpuCommand2 = "top -bn1 | grep 'Cpu(s)' | sed 's/.*, *\\([0-9.]*\\)%* id.*/\\1/' | awk '{print 100 - $1}'";
+              const cpuOutput2 = await this.executeCommand(conn, cpuCommand2);
+              const cpuValue2 = parseFloat(cpuOutput2);
+              if (!isNaN(cpuValue2) && cpuValue2 >= 0 && cpuValue2 <= 100) {
+                cpuValue = cpuValue2;
+                cpuDetected = true;
+              }
+            }
+
+            // If still invalid, try mpstat
+            if (!cpuDetected) {
+              const cpuCommand3 = "mpstat 1 1 | awk '/Average/ {print 100 - $NF}'";
+              const cpuOutput3 = await this.executeCommand(conn, cpuCommand3);
+              const cpuValue3 = parseFloat(cpuOutput3);
+              if (!isNaN(cpuValue3) && cpuValue3 >= 0 && cpuValue3 <= 100) {
+                cpuValue = cpuValue3;
+                cpuDetected = true;
+              }
+            }
+
+            // Last resort: try generic top parsing
+            if (!cpuDetected) {
+              const cpuCommand4 = "top -bn2 -d 0.5 | grep -i 'cpu' | tail -1 | awk '{for(i=1;i<=NF;i++) if($i ~ /id/) print $(i-1)}' | tr -d '%,'";
+              const cpuOutput4 = await this.executeCommand(conn, cpuCommand4);
+              const idlePercent4 = parseFloat(cpuOutput4);
+              if (!isNaN(idlePercent4) && idlePercent4 >= 0 && idlePercent4 <= 100) {
+                cpuValue = 100 - idlePercent4;
+                cpuDetected = true;
+              }
+            }
+
+            // If no method worked, log it
+            if (!cpuDetected) {
+              console.warn(`[MetricsCollector] Could not detect CPU for server ${serverId} using any method`);
+            }
+          } catch (cmdError) {
+            console.error(`[MetricsCollector] CPU detection error for server ${serverId}:`, cmdError.message);
+            cpuValue = 0;
+          }
+
+          // Validate and cap CPU value
+          if (isNaN(cpuValue) || cpuValue < 0) {
+            cpuValue = 0;
+          } else if (cpuValue > 100) {
+            // Cap at 100% (multi-core systems should show average, not total)
+            cpuValue = 100;
+          }
+
+          metrics.cpu = parseFloat(cpuValue.toFixed(2));
 
           // Memory Usage
           const memCommand = "free | grep Mem | awk '{print ($3/$2) * 100.0}'";
           const memOutput = await this.executeCommand(conn, memCommand);
-          metrics.memory = parseFloat(memOutput) || 0;
+          let memValue = parseFloat(memOutput) || 0;
+          // Validate and cap memory value
+          if (isNaN(memValue) || memValue < 0) {
+            memValue = 0;
+          } else if (memValue > 100) {
+            memValue = 100;
+          }
+          metrics.memory = parseFloat(memValue.toFixed(2));
 
           // Disk Usage
           const diskCommand = "df -h / | awk 'NR==2 {print $5}' | sed 's/%//'";
           const diskOutput = await this.executeCommand(conn, diskCommand);
-          metrics.disk = parseFloat(diskOutput) || 0;
+          let diskValue = parseFloat(diskOutput) || 0;
+          // Validate and cap disk value
+          if (isNaN(diskValue) || diskValue < 0) {
+            diskValue = 0;
+          } else if (diskValue > 100) {
+            diskValue = 100;
+          }
+          metrics.disk = parseFloat(diskValue.toFixed(2));
 
           // Network Usage (calculate rate from total bytes)
           const netCommand = "cat /proc/net/dev | grep -E 'eth0|ens|enp' | head -n1 | awk '{print $2 + $10}'";
